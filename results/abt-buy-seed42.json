@@ -1,0 +1,41 @@
+{
+  "seed": 42,
+  "unique_candidate_pairs": 9575,
+  "split_sizes_train_val_test": [
+    3395,
+    403,
+    372
+  ],
+  "positive_counts": [
+    387,
+    35,
+    42
+  ],
+  "excluded_cross_split_pairs": 5405,
+  "models": {
+    "title_tfidf": {
+      "validation_ap": 0.425875142597416,
+      "test_ap": 0.5609050142695734,
+      "threshold": 0.9261370301246643,
+      "test_precision": 1.0,
+      "test_recall": 0.16666666666666666,
+      "flagged": 7
+    },
+    "catboost_words": {
+      "validation_ap": 0.63666848747429,
+      "test_ap": 0.7128422107488953,
+      "threshold": 0.9860679113789069,
+      "test_precision": 1.0,
+      "test_recall": 0.07142857142857142,
+      "flagged": 3
+    },
+    "catboost_chars": {
+      "validation_ap": 0.6363686191919599,
+      "test_ap": 0.7155645886637374,
+      "threshold": 0.9914626508566547,
+      "test_precision": 1.0,
+      "test_recall": 0.16666666666666666,
+      "flagged": 7
+    }
+  }
+}

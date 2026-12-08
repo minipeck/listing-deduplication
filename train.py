@@ -1,4 +1,4 @@
-"""Train and evaluate on disjoint listing IDs using Avito's labelled candidate pairs."""
+"""Train and evaluate on disjoint catalog IDs using Abt-Buy's labeled pairs."""
 import argparse
 import json
 from pathlib import Path
@@ -12,31 +12,31 @@ from sklearn.metrics import average_precision_score, precision_recall_curve, pre
 from features import PairFeatures
 
 
-def read_table(directory, name, columns):
-    for suffix in (".csv", ".csv.zip", ".csv.gz"):
-        path = directory / (name + suffix)
-        if path.is_file():
-            return pd.read_csv(path, usecols=columns, chunksize=50000, dtype=str, keep_default_na=False)
-    raise FileNotFoundError(f"В {directory} отсутствует {name}.csv (или .csv.zip / .csv.gz)")
+def load_data(directory):
+    catalogs = []
+    for prefix, filename in (("abt:", "tableA.csv"), ("buy:", "tableB.csv")):
+        catalog = pd.read_csv(directory / filename, dtype=str, keep_default_na=False)
+        catalog = catalog.rename(columns={"id": "itemID", "name": "title"})
+        catalog["itemID"] = prefix + catalog.itemID
+        catalogs.append(catalog.set_index("itemID", verify_integrity=True))
+    items = pd.concat(catalogs).fillna("")
 
-
-def load_data(directory, limit, rng):
-    sample = pd.DataFrame()
-    for chunk in read_table(directory, "ItemPairs_train", ["itemID_1", "itemID_2", "isDuplicate"]):
-        chunk["priority"] = rng.random(len(chunk))
-        sample = pd.concat([sample, chunk]).nsmallest(limit, "priority")
-    sample = sample[sample.itemID_1 != sample.itemID_2].copy()
-    ids = ["itemID_1", "itemID_2"]
-    sample[ids] = np.sort(sample[ids].to_numpy(), axis=1)
-    if sample.groupby(ids).isDuplicate.nunique().max() > 1:
+    parts = [
+        pd.read_csv(directory / f"{name}.csv", dtype=str, keep_default_na=False)
+        for name in ("train", "valid", "test")
+    ]
+    pairs = pd.concat(parts, ignore_index=True).rename(
+        columns={"ltable_id": "itemID_1", "rtable_id": "itemID_2", "label": "isDuplicate"}
+    )
+    pairs["itemID_1"] = "abt:" + pairs.itemID_1
+    pairs["itemID_2"] = "buy:" + pairs.itemID_2
+    id_columns = ["itemID_1", "itemID_2"]
+    if pairs.groupby(id_columns).isDuplicate.nunique().gt(1).any():
         raise ValueError("Для одной пары указаны противоречивые метки")
-    sample = sample.drop_duplicates(ids)
-    wanted = set(sample.itemID_1) | set(sample.itemID_2)
-    chunks = read_table(directory, "ItemInfo_train", ["itemID", "title", "description", "price"])
-    items = pd.concat([c[c.itemID.isin(wanted)] for c in chunks]).set_index("itemID", verify_integrity=True)
+    wanted = set(pairs.itemID_1) | set(pairs.itemID_2)
     if wanted.difference(items.index):
-        raise ValueError("Для части пар отсутствуют объявления")
-    return items, sample
+        raise ValueError("Для части пар отсутствуют записи в каталогах")
+    return items.loc[sorted(wanted)], pairs.drop_duplicates(id_columns)
 
 
 def threshold_at_precision(y, scores, target):
@@ -47,14 +47,14 @@ def threshold_at_precision(y, scores, target):
     return float(thresholds[eligible[np.argmax(recall[eligible])]])
 
 
-def run(directory, output, limit, seed):
+def run(directory, output, seed):
     rng = np.random.default_rng(seed)
-    items, pairs = load_data(directory, limit, rng)
+    items, pairs = load_data(directory)
     assignment = pd.Series(rng.choice(3, len(items), p=[.6, .2, .2]), index=items.index)
     folds = [pairs[(pairs.itemID_1.map(assignment) == i) & (pairs.itemID_2.map(assignment) == i)] for i in range(3)]
     y = [f.isDuplicate.astype(int).to_numpy() for f in folds]
     if any(set(labels) != {0, 1} for labels in y):
-        raise ValueError("Увеличьте --pairs: каждому разбиению нужны оба класса")
+        raise ValueError("В одном из разбиений отсутствует класс. Проверьте данные или измените --seed.")
     train_ids = set(folds[0].itemID_1) | set(folds[0].itemID_2)
     features = PairFeatures().fit(items.loc[sorted(train_ids)])
     x = [pd.concat([features.transform(items, f.iloc[i:i+2000]) for i in range(0, len(f), 2000)], ignore_index=True) for f in folds]
@@ -83,7 +83,7 @@ def run(directory, output, limit, seed):
         if name == "catboost_chars":
             joblib.dump((features, model, columns, threshold), output / "model.joblib")
             folds[2].assign(score=scores[1]).to_csv(output / "test_scores.csv", index=False)
-    report = {"seed": seed, "pairs_sampled_after_dedup": len(pairs),
+    report = {"seed": seed, "unique_candidate_pairs": len(pairs),
               "split_sizes_train_val_test": [len(a) for a in y], "positive_counts": [int(a.sum()) for a in y],
               "excluded_cross_split_pairs": len(pairs)-sum(map(len,y)), "models": results}
     (output / "metrics.json").write_text(json.dumps(report, indent=2))
@@ -94,7 +94,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--out", type=Path, default=Path("artifacts"))
-    parser.add_argument("--pairs", type=int, default=100000)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
-    run(args.data, args.out, args.pairs, args.seed)
+    run(args.data, args.out, args.seed)
